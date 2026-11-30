@@ -1,0 +1,189 @@
+
+name: Build Electribe Studio iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Recuperer le projet
+        uses: actions/checkout@v4
+
+      - name: Corriger la reference du modele
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          path = Path("ElectribeStudio.xcodeproj/project.pbxproj")
+          if not path.exists():
+              raise SystemExit("Projet Xcode introuvable")
+
+          text = path.read_text()
+
+          build_id = "A0000000000000000000001B"
+          file_ref = "A00000000000000000000014"
+
+          record = (
+              f"{build_id} = {{isa = PBXBuildFile; "
+              f"fileRef = {file_ref};}};"
+          )
+
+          if record not in text:
+              marker = (
+                  "A0000000000000000000001A = "
+                  "{isa = PBXBuildFile; "
+                  "fileRef = A00000000000000000000018;};"
+              )
+              if marker not in text:
+                  raise SystemExit("Reference du projet non reconnue")
+              text = text.replace(marker, marker + "\n  " + record, 1)
+
+          pattern = (
+              r"(A0000000000000000000000D = "
+              r"\{isa = PBXSourcesBuildPhase;[^\n]*?files = \()"
+              r"([^)]*)(\);)"
+          )
+          match = re.search(pattern, text)
+
+          if not match:
+              raise SystemExit("Phase de compilation introuvable")
+
+          source_ids = [
+              item.strip()
+              for item in match.group(2).split(",")
+              if item.strip()
+          ]
+
+          if build_id not in source_ids:
+              source_ids.append(build_id)
+
+          replacement = (
+              match.group(1)
+              + ",".join(source_ids)
+              + ","
+              + match.group(3)
+          )
+          text = text[:match.start()] + replacement + text[match.end():]
+          path.write_text(text)
+          print("Reference StudioModel ajoutee.")
+
+          PY
+
+      - name: Configurer le mode paysage
+        shell: bash
+        run: |
+          cat > ElectribeStudio/Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+          "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleDisplayName</key>
+              <string>Electribe Studio</string>
+              <key>CFBundleExecutable</key>
+              <string>$(EXECUTABLE_NAME)</string>
+              <key>CFBundleIdentifier</key>
+              <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+              <key>CFBundleName</key>
+              <string>$(PRODUCT_NAME)</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleInfoDictionaryVersion</key>
+              <string>6.0</string>
+              <key>CFBundleShortVersionString</key>
+              <string>$(MARKETING_VERSION)</string>
+              <key>CFBundleVersion</key>
+              <string>$(CURRENT_PROJECT_VERSION)</string>
+              <key>LSRequiresIPhoneOS</key>
+              <true/>
+              <key>UIDeviceFamily</key>
+              <array>
+                  <integer>1</integer>
+              </array>
+              <key>UISupportedInterfaceOrientations</key>
+              <array>
+                  <string>UIInterfaceOrientationLandscapeLeft</string>
+                  <string>UIInterfaceOrientationLandscapeRight</string>
+              </array>
+          </dict>
+          </plist>
+          PLIST
+
+      - name: Compiler l'application iPhone
+        shell: bash
+        run: |
+          xcodebuild \
+            -project ElectribeStudio.xcodeproj \
+            -target ElectribeStudio \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            GENERATE_INFOPLIST_FILE=NO \
+            INFOPLIST_FILE=ElectribeStudio/Info.plist \
+            INFOPLIST_EXPAND_BUILD_SETTINGS=YES \
+            build
+
+      - name: Verifier le mode paysage
+        shell: bash
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/ElectribeStudio.app"
+
+          test -d "$APP"
+
+          python3 - "$APP/Info.plist" <<'PY'
+          import plistlib
+          import sys
+
+          with open(sys.argv[1], "rb") as f:
+              info = plistlib.load(f)
+
+          expected = [
+              "UIInterfaceOrientationLandscapeLeft",
+              "UIInterfaceOrientationLandscapeRight"
+          ]
+
+          actual = info.get("UISupportedInterfaceOrientations")
+          if actual != expected:
+              raise SystemExit("Erreur : orientation incorrecte")
+
+          print("OK : orientation paysage uniquement")
+          PY
+
+      - name: Creer le fichier IPA non signe
+        shell: bash
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/ElectribeStudio.app"
+
+          mkdir -p "$RUNNER_TEMP/package/Payload"
+
+          ditto "$APP" "$RUNNER_TEMP/package/Payload/ElectribeStudio.app"
+
+          cd "$RUNNER_TEMP/package"
+
+          /usr/bin/zip -qry \
+            "$GITHUB_WORKSPACE/ElectribeStudio-unsigned.ipa" \
+            Payload
+
+          test -s "$GITHUB_WORKSPACE/ElectribeStudio-unsigned.ipa"
+
+      - name: Publier le fichier IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ElectribeStudio-unsigned-IPA
+          path: ElectribeStudio-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
