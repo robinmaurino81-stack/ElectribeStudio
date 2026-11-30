@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class StudioModel: ObservableObject {
-    @Published var mode: MachineMode = .sampler\n    @Published var skin: HardwareSkin = .red
+    @Published var mode: MachineMode = .sampler
+    @Published var skin: HardwareSkin = .red
     @Published var pattern = Pattern()
     @Published var selectedPart = 0
     @Published var currentStep = -1
